@@ -1,0 +1,6 @@
+{
+  "name": "Nest File Explorer",
+  "description": "Lightweight open-source Android file manager with dark cyan-obsidian & light themes, circular storage cards, App Manager, Recycle Bin, background music player, picture viewer, text editor, ZIP compress/extract, and Wi-Fi file server.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
