@@ -848,7 +848,7 @@ fun SettingsTabContent(
               border = BorderStroke(1.dp, palette.cardBorder),
             ) {
               Text(
-                text = "2026",
+                text = com.example.BuildConfig.VERSION_NAME,
                 color = palette.accentCyan,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,

@@ -13,11 +13,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.novafiles.qrmxkp"
+    applicationId = "com.nuurcodex.nestexplorer"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "2026"
+    versionCode = 2
+    versionName = "2026.12.22"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
