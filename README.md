@@ -2,9 +2,18 @@
 ## Overview
 Nest File Explorer is a lightweight, offline-first, ad-free, and non-profit Android file manager built for fast local navigation without telemetry, trackers, or bloat.
 
-<a href="https://github.com/niazmorsh3d/Nest-file-explorer/releases">
-  <img src="https://img.shields.io/badge/GET%20IT%20ON-GitHub%20Releases-113A4A?style=for-the-badge&logo=github&logoColor=white&labelColor=0A1F28" alt="Get Nest File Explorer on GitHub Releases" />
-</a>
+<p align="left">
+  <a href="https://github.com/niazmorsh3d/Nest-file-explorer/releases">
+    <img src="https://img.shields.io/badge/Download%20APK-Nest%20File%20Explorer-0F5C6E?style=for-the-badge&logo=android&logoColor=white" alt="Download Nest File Explorer APK" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/niazmorsh3d/Nest-file-explorer/releases">
+    <img src="https://img.shields.io/badge/GET%20IT%20ON-GitHub%20Releases-00F5FF?style=for-the-badge&logo=github&logoColor=00F5FF&labelColor=051A24" height="55" alt="Get Nest File Explorer on GitHub Releases" />
+  </a>
+</p>
+
 
 ## What's Included
 - Clean directory browsing, file sorting, renaming, copying, moving, and deletion
