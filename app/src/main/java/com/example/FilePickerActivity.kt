@@ -153,7 +153,7 @@ class FilePickerActivity : ComponentActivity() {
     val resolved = items.mapNotNull { item ->
       if (item.isDirectory) return@mapNotNull null
       val uri = item.contentUri
-        ?: if (repository.saf.isAndroidRestrictedPath(item.file)) repository.saf.getDocumentUriForFile(item.file) else null
+        ?: (if (repository.saf.isAndroidRestrictedPath(item.file)) repository.saf.getDocumentUriForFile(item.file) else null)
         ?: runCatching { repository.getShareableUri(item.file) }.getOrNull()
         ?: return@mapNotNull null
       item.name to uri
@@ -213,7 +213,7 @@ private fun FilePickerScreen(
   val quickRoots = remember(mainRoot, sdRoot) {
     buildList {
       add("Internal" to mainRoot)
-      if (sdRoot != null && sdRoot.exists() && sdRoot.canRead()) {
+      if (sdRoot != null && sdRoot.exists()) {
         add("SD Card" to sdRoot)
       }
       val downloads = File(mainRoot, "Download")
@@ -245,7 +245,7 @@ private fun FilePickerScreen(
 
   BackHandler {
     val parent = currentDir.parentFile
-    if (parent != null && currentDir.path != activeRootPath && parent.canRead()) {
+    if (parent != null && currentDir.path != activeRootPath) {
       currentDir = parent
     } else {
       onCancel()
@@ -300,7 +300,7 @@ private fun FilePickerScreen(
             IconButton(
               onClick = {
                 val parent = currentDir.parentFile
-                if (parent != null && currentDir.path != activeRootPath && parent.canRead()) {
+                if (parent != null && currentDir.path != activeRootPath) {
                   currentDir = parent
                 } else {
                   onCancel()

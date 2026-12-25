@@ -150,7 +150,7 @@ class FileRepository(private val context: Context) {
       for (volume in storageManager.storageVolumes) {
         if (volume.isRemovable && !volume.isPrimary) {
           val dir = volume.directory
-          if (dir != null && dir.exists() && dir.canRead()) return dir
+          if (dir != null && dir.exists()) return dir
         }
       }
     }
@@ -158,7 +158,14 @@ class FileRepository(private val context: Context) {
     if (extDirs.size > 1) {
       val removable = extDirs[1]
       if (removable != null && removable.exists()) {
-        // Walk up to volume root if readable, else return app dir on SD
+        val abs = removable.absolutePath.replace('\\', '/')
+        if (abs.startsWith("/storage/")) {
+          val volId = abs.removePrefix("/storage/").substringBefore('/')
+          if (volId.isNotBlank() && volId != "emulated" && volId != "self") {
+            val volRoot = File("/storage/$volId")
+            if (volRoot.exists()) return volRoot
+          }
+        }
         var cur: File? = removable
         while (cur?.parentFile != null && cur.parentFile?.canRead() == true) {
           if (cur.parentFile?.absolutePath == "/storage") break

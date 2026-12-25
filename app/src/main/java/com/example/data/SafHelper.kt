@@ -5,14 +5,23 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 
 class SafHelper(private val context: Context) {
 
   private val resolver get() = context.contentResolver
+
+  private data class TreeMatch(
+    val treeUri: Uri,
+    val treeDocId: String,
+    val targetDocId: String,
+    val isExactRootMatch: Boolean,
+  )
 
   /**
    * Returns true if [file] is `<volume>/Android/data`, `<volume>/Android/obb`,
@@ -37,6 +46,7 @@ class SafHelper(private val context: Context) {
 
   /**
    * Resolves the DocumentsUI external storage volume ID ("primary" or SD UUID) for [file].
+   * Uses StorageManager UUIDs when available so casing matches the system DocumentsProvider.
    */
   fun getVolumeIdForFile(file: File): String? {
     val abs = normalizePath(file.absolutePath)
@@ -44,16 +54,34 @@ class SafHelper(private val context: Context) {
     if (primaryRoot != null && (abs == primaryRoot || abs.startsWith("$primaryRoot/"))) {
       return "primary"
     }
-    if (abs.startsWith("/storage/")) {
-      val rest = abs.removePrefix("/storage/")
-      val vol = rest.substringBefore('/')
-      if (vol.isNotBlank() && vol != "self" && vol != "emulated") {
-        return vol
+    val rawVol = extractRawVolumeId(abs) ?: return null
+    if (rawVol == "primary") return "primary"
+
+    val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+    if (sm != null) {
+      for (volume in sm.storageVolumes) {
+        val uuid = volume.uuid ?: continue
+        if (uuid.equals(rawVol, ignoreCase = true)) {
+          return uuid
+        }
       }
-      if (vol == "emulated") {
-        val afterEmulated = rest.removePrefix("emulated/")
-        val userDir = afterEmulated.substringBefore('/')
-        if (userDir.isNotBlank()) return "primary"
+    }
+    return rawVol
+  }
+
+  private fun extractRawVolumeId(abs: String): String? {
+    val prefixes = listOf("/storage/", "/mnt/media_rw/")
+    for (prefix in prefixes) {
+      if (abs.startsWith(prefix)) {
+        val rest = abs.removePrefix(prefix)
+        val vol = rest.substringBefore('/')
+        if (vol.isBlank() || vol == "self") return null
+        if (vol == "emulated") {
+          val afterEmulated = rest.removePrefix("emulated/")
+          val userDir = afterEmulated.substringBefore('/')
+          return if (userDir.isNotBlank()) "primary" else null
+        }
+        return vol
       }
     }
     return null
@@ -71,18 +99,21 @@ class SafHelper(private val context: Context) {
         return abs.removePrefix("$primaryRoot/")
       }
     }
-    if (abs.startsWith("/storage/")) {
-      val rest = abs.removePrefix("/storage/")
-      val slashIdx = rest.indexOf('/')
-      if (slashIdx < 0) return ""
-      val vol = rest.substring(0, slashIdx)
-      if (vol == "emulated") {
-        val afterEmulated = rest.substring(slashIdx + 1)
-        val userSlash = afterEmulated.indexOf('/')
-        return if (userSlash < 0) "" else afterEmulated.substring(userSlash + 1)
-      }
-      if (vol != "self") {
-        return rest.substring(slashIdx + 1)
+    val prefixes = listOf("/storage/", "/mnt/media_rw/")
+    for (prefix in prefixes) {
+      if (abs.startsWith(prefix)) {
+        val rest = abs.removePrefix(prefix)
+        val slashIdx = rest.indexOf('/')
+        if (slashIdx < 0) return ""
+        val vol = rest.substring(0, slashIdx)
+        if (vol == "emulated") {
+          val afterEmulated = rest.substring(slashIdx + 1)
+          val userSlash = afterEmulated.indexOf('/')
+          return if (userSlash < 0) "" else afterEmulated.substring(userSlash + 1)
+        }
+        if (vol != "self") {
+          return rest.substring(slashIdx + 1)
+        }
       }
     }
     return null
@@ -92,22 +123,38 @@ class SafHelper(private val context: Context) {
    * Reconstructs the volume root directory for a volume ID ("primary" or SD UUID).
    */
   fun getVolumeRootForId(volumeId: String): File? {
-    return if (volumeId == "primary") {
-      Environment.getExternalStorageDirectory()
-    } else {
-      val candidate = File("/storage/$volumeId")
-      if (candidate.exists()) candidate else null
+    if (volumeId.equals("primary", ignoreCase = true)) {
+      return Environment.getExternalStorageDirectory()
     }
+    val direct = File("/storage/$volumeId")
+    if (direct.exists()) return direct
+
+    val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && sm != null) {
+      for (volume in sm.storageVolumes) {
+        val uuid = volume.uuid ?: continue
+        if (uuid.equals(volumeId, ignoreCase = true)) {
+          val dir = volume.directory
+          if (dir != null && dir.exists()) return dir
+        }
+      }
+    }
+    // Case-insensitive lookup under /storage/
+    val storageDir = File("/storage")
+    val match = storageDir.listFiles()?.firstOrNull { it.name.equals(volumeId, ignoreCase = true) }
+    if (match != null && match.exists()) return match
+    return null
   }
 
   /**
    * Reconstructs a [File] corresponding to an externalstorage document ID like `"primary:Android/data/pkg"`.
    */
   fun docIdToFile(docId: String): File? {
-    val colonIdx = docId.indexOf(':')
+    val decoded = Uri.decode(docId)
+    val colonIdx = decoded.indexOf(':')
     if (colonIdx <= 0) return null
-    val vol = docId.substring(0, colonIdx)
-    val rel = docId.substring(colonIdx + 1).trim('/')
+    val vol = decoded.substring(0, colonIdx)
+    val rel = decoded.substring(colonIdx + 1).trim('/')
     val root = getVolumeRootForId(vol) ?: return null
     return if (rel.isEmpty()) root else File(root, rel)
   }
@@ -140,47 +187,81 @@ class SafHelper(private val context: Context) {
     }
   }
 
-  /**
-   * Returns a matching `(treeUri, targetDocId)` pair if a persisted SAF tree permission covers [directory].
-   */
-  fun findPersistedTreeFor(directory: File): Pair<Uri, String>? {
+  private fun allGrantedTreeUris(): List<Uri> {
+    val uris = LinkedHashSet<Uri>()
+    try {
+      for (perm in resolver.persistedUriPermissions) {
+        if (perm.isReadPermission && perm.uri.authority == EXTERNAL_STORAGE_AUTHORITY) {
+          uris.add(perm.uri)
+        }
+      }
+    } catch (_: Exception) {
+    }
+    for (uri in sessionGrantedTrees.values) {
+      if (uri.authority == EXTERNAL_STORAGE_AUTHORITY) {
+        uris.add(uri)
+      }
+    }
+    return uris.toList()
+  }
+
+  private fun resolveTreeMatch(directory: File): TreeMatch? {
     val vol = getVolumeIdForFile(directory) ?: return null
     val rel = getRelativePathForFile(directory)?.trim('/') ?: return null
-    val targetDocId = if (rel.isEmpty()) "$vol:" else "$vol:$rel"
 
-    var bestMatch: Pair<Uri, Int>? = null
-    val perms = try {
-      resolver.persistedUriPermissions
-    } catch (_: Exception) {
-      emptyList()
-    }
+    var bestMatch: Pair<TreeMatch, Int>? = null
 
-    for (perm in perms) {
-      if (!perm.isReadPermission) continue
-      val uri = perm.uri
-      if (uri.authority != EXTERNAL_STORAGE_AUTHORITY) continue
-      val grantedDocId = try {
+    for (uri in allGrantedTreeUris()) {
+      val rawTreeDocId = try {
         DocumentsContract.getTreeDocumentId(uri)
       } catch (_: Exception) {
         continue
       }
-      val normalizedGranted = grantedDocId.trimEnd('/')
-      val grantedVol = normalizedGranted.substringBefore(':', "")
-      if (grantedVol != vol) continue
+      val normalizedGranted = Uri.decode(rawTreeDocId).trimEnd('/')
+      val colonIdx = normalizedGranted.indexOf(':')
+      if (colonIdx <= 0) continue
 
-      val grantedRel = normalizedGranted.substringAfter(':', "").trim('/')
-      val matches = grantedRel.isEmpty() ||
-        rel.equals(grantedRel, ignoreCase = false) ||
-        rel.startsWith("$grantedRel/", ignoreCase = false)
-      if (matches) {
-        val specificity = grantedRel.length
-        if (bestMatch == null || specificity > bestMatch.second) {
-          bestMatch = uri to specificity
+      val grantedVol = normalizedGranted.substring(0, colonIdx)
+      if (!grantedVol.equals(vol, ignoreCase = true)) continue
+
+      val grantedRel = normalizedGranted.substring(colonIdx + 1).trim('/')
+      val isExact = rel.equals(grantedRel, ignoreCase = true)
+      val isDescendant = grantedRel.isEmpty() ||
+        isExact ||
+        rel.startsWith("$grantedRel/", ignoreCase = true)
+
+      if (!isDescendant) continue
+
+      // Preserve the exact volume ID and granted prefix casing expected by the DocumentsProvider.
+      val targetRel = when {
+        grantedRel.isEmpty() -> rel
+        isExact -> grantedRel
+        else -> {
+          val suffix = rel.substring(grantedRel.length).trimStart('/')
+          if (suffix.isEmpty()) grantedRel else "$grantedRel/$suffix"
         }
+      }
+      val targetDocId = if (targetRel.isEmpty()) "$grantedVol:" else "$grantedVol:$targetRel"
+      val specificity = grantedRel.length
+      if (bestMatch == null || specificity > bestMatch.second) {
+        bestMatch = TreeMatch(
+          treeUri = uri,
+          treeDocId = rawTreeDocId,
+          targetDocId = targetDocId,
+          isExactRootMatch = isExact,
+        ) to specificity
       }
     }
 
-    return bestMatch?.first?.let { it to targetDocId }
+    return bestMatch?.first
+  }
+
+  /**
+   * Returns a matching `(treeUri, targetDocId)` pair if a persisted or session SAF tree permission covers [directory].
+   */
+  fun findPersistedTreeFor(directory: File): Pair<Uri, String>? {
+    val match = resolveTreeMatch(directory) ?: return null
+    return match.treeUri to match.targetDocId
   }
 
   /**
@@ -194,32 +275,26 @@ class SafHelper(private val context: Context) {
 
     val result = mutableListOf<FileItem>()
     val seen = HashSet<String>()
-    val perms = try {
-      resolver.persistedUriPermissions
-    } catch (_: Exception) {
-      emptyList()
-    }
 
-    for (perm in perms) {
-      if (!perm.isReadPermission) continue
-      val uri = perm.uri
-      if (uri.authority != EXTERNAL_STORAGE_AUTHORITY) continue
+    for (uri in allGrantedTreeUris()) {
       val docId = try {
-        DocumentsContract.getTreeDocumentId(uri)
+        Uri.decode(DocumentsContract.getTreeDocumentId(uri))
       } catch (_: Exception) {
         continue
       }
-      val gVol = docId.substringBefore(':', "")
-      if (gVol != vol) continue
-      val gRel = docId.substringAfter(':', "").trim('/')
-      if (prefix.isNotEmpty() && !gRel.startsWith(prefix)) continue
-      val remainder = if (prefix.isEmpty()) gRel else gRel.removePrefix(prefix)
+      val colonIdx = docId.indexOf(':')
+      if (colonIdx <= 0) continue
+      val gVol = docId.substring(0, colonIdx)
+      if (!gVol.equals(vol, ignoreCase = true)) continue
+      val gRel = docId.substring(colonIdx + 1).trim('/')
+      if (prefix.isNotEmpty() && !gRel.startsWith(prefix, ignoreCase = true)) continue
+      val remainder = if (prefix.isEmpty()) gRel else gRel.substring(prefix.length)
       if (remainder.isEmpty()) continue
       val childName = remainder.substringBefore('/')
-      if (childName.isBlank() || !seen.add(childName)) continue
+      if (childName.isBlank() || !seen.add(childName.lowercase())) continue
 
       val childFile = File(parentDir, childName)
-      val childDocId = if (parentRel.isEmpty()) "$vol:$childName" else "$vol:$parentRel/$childName"
+      val childDocId = if (parentRel.isEmpty()) "$gVol:$childName" else "$gVol:$parentRel/$childName"
       val childUri = DocumentsContract.buildDocumentUriUsingTree(uri, childDocId)
       result.add(
         FileItem(
@@ -241,15 +316,16 @@ class SafHelper(private val context: Context) {
   }
 
   /**
-   * Lists child documents inside [directory] using a persisted SAF tree URI.
-   * Returns null if no persisted permission covers [directory] or if querying fails.
+   * Lists child documents inside [directory] using a persisted or session SAF tree URI.
+   * Returns null if no permission covers [directory] or if querying fails.
    */
   fun listDirectoryViaSaf(directory: File, showHidden: Boolean): List<FileItem>? {
-    val (treeUri, targetDocId) = findPersistedTreeFor(directory) ?: return null
-    val childrenUri = try {
-      DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, targetDocId)
-    } catch (_: Exception) {
-      return null
+    val match = resolveTreeMatch(directory) ?: return null
+    val docIdCandidates = buildList {
+      add(match.targetDocId)
+      if (match.isExactRootMatch && match.treeDocId != match.targetDocId) {
+        add(match.treeDocId)
+      }
     }
 
     val projection = arrayOf(
@@ -260,60 +336,78 @@ class SafHelper(private val context: Context) {
       DocumentsContract.Document.COLUMN_LAST_MODIFIED,
     )
 
-    val items = mutableListOf<FileItem>()
-    try {
-      resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-        val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-        val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-        val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-        val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-        val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+    for (docId in docIdCandidates) {
+      val childrenUri = try {
+        DocumentsContract.buildChildDocumentsUriUsingTree(match.treeUri, docId)
+      } catch (_: Exception) {
+        continue
+      }
 
-        while (cursor.moveToNext()) {
-          val childDocId = if (idCol >= 0) cursor.getString(idCol) else continue
-          val name = if (nameCol >= 0) cursor.getString(nameCol) else continue
-          if (name.isNullOrBlank()) continue
-          if (!showHidden && name.startsWith(".")) continue
+      val items = mutableListOf<FileItem>()
+      val succeeded = try {
+        val cursor = resolver.query(childrenUri, projection, null, null, null)
+        if (cursor == null) {
+          false
+        } else {
+          cursor.use { c ->
+            val idCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            val modCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-          val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
-          val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-          val size = if (!isDir && sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
-          val mod = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol) else 0L
-          val childFile = File(directory, name)
-          val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId)
-          val ext = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
-          val category = if (isDir) FileCategory.FOLDER else FileRepository.categorizeExtension(ext)
+            while (c.moveToNext()) {
+              val childDocId = if (idCol >= 0) c.getString(idCol) else continue
+              val name = if (nameCol >= 0) c.getString(nameCol) else continue
+              if (name.isNullOrBlank()) continue
+              if (!showHidden && name.startsWith(".")) continue
 
-          items.add(
-            FileItem(
-              file = childFile,
-              name = name,
-              path = childFile.absolutePath,
-              isDirectory = isDir,
-              sizeBytes = size,
-              lastModified = mod,
-              extension = ext,
-              category = category,
-              childCount = -1,
-              contentUri = childUri,
-              mimeType = mime,
-            )
-          )
+              val mime = if (mimeCol >= 0) c.getString(mimeCol) else null
+              val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+              val size = if (!isDir && sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else 0L
+              val mod = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol) else 0L
+              val childFile = File(directory, name)
+              val childUri = DocumentsContract.buildDocumentUriUsingTree(match.treeUri, childDocId)
+              val ext = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
+              val category = if (isDir) FileCategory.FOLDER else FileRepository.categorizeExtension(ext)
+
+              items.add(
+                FileItem(
+                  file = childFile,
+                  name = name,
+                  path = childFile.absolutePath,
+                  isDirectory = isDir,
+                  sizeBytes = size,
+                  lastModified = mod,
+                  extension = ext,
+                  category = category,
+                  childCount = -1,
+                  contentUri = childUri,
+                  mimeType = mime,
+                )
+              )
+            }
+          }
+          true
         }
-      } ?: return null
-    } catch (_: Exception) {
-      return null
+      } catch (_: Exception) {
+        false
+      }
+
+      if (succeeded) return items
     }
-    return items
+
+    return null
   }
 
   /**
-   * Resolves a document URI for a [File] if a persisted SAF tree covers it.
+   * Resolves a document URI for a [File] if a persisted or session SAF tree covers it.
    */
   fun getDocumentUriForFile(file: File): Uri? {
-    val (treeUri, docId) = findPersistedTreeFor(file) ?: return null
+    val match = resolveTreeMatch(file) ?: return null
+    val docId = if (match.isExactRootMatch) match.treeDocId else match.targetDocId
     return try {
-      DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+      DocumentsContract.buildDocumentUriUsingTree(match.treeUri, docId)
     } catch (_: Exception) {
       null
     }
@@ -359,9 +453,15 @@ class SafHelper(private val context: Context) {
   }
 
   /**
-   * Persists read/write URI permission and returns the matching local [File] if it belongs to externalstorage.
+   * Persists read/write URI permission (plus caches in session as fallback) and returns the matching local [File].
    */
   fun takePersistablePermission(uri: Uri): File? {
+    if (uri.authority == EXTERNAL_STORAGE_AUTHORITY) {
+      runCatching {
+        val docId = Uri.decode(DocumentsContract.getTreeDocumentId(uri)).lowercase()
+        sessionGrantedTrees[docId] = uri
+      }
+    }
     try {
       resolver.takePersistableUriPermission(
         uri,
@@ -384,20 +484,26 @@ class SafHelper(private val context: Context) {
 
   fun getPersistedFolderEntries(): List<Pair<String, Uri>> {
     return try {
-      resolver.persistedUriPermissions
-        .filter { it.isReadPermission }
-        .map { perm ->
-          val uri = perm.uri
-          val name = if (uri.authority == EXTERNAL_STORAGE_AUTHORITY) {
-            runCatching {
-              val docId = DocumentsContract.getTreeDocumentId(uri)
-              docId.substringAfter(':', docId).ifBlank { docId.substringBefore(':') }
-            }.getOrDefault(uri.lastPathSegment ?: "External Folder")
-          } else {
-            uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "External Folder" } ?: "External Folder"
-          }
-          name to uri
+      val all = LinkedHashMap<String, Uri>()
+      for (perm in resolver.persistedUriPermissions) {
+        if (perm.isReadPermission) {
+          all[perm.uri.toString()] = perm.uri
         }
+      }
+      for (uri in sessionGrantedTrees.values) {
+        all.putIfAbsent(uri.toString(), uri)
+      }
+      all.values.map { uri ->
+        val name = if (uri.authority == EXTERNAL_STORAGE_AUTHORITY) {
+          runCatching {
+            val docId = Uri.decode(DocumentsContract.getTreeDocumentId(uri))
+            docId.substringAfter(':', docId).ifBlank { docId.substringBefore(':') }
+          }.getOrDefault(uri.lastPathSegment ?: "External Folder")
+        } else {
+          uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { "External Folder" } ?: "External Folder"
+        }
+        name to uri
+      }
     } catch (_: Exception) {
       emptyList()
     }
@@ -408,5 +514,6 @@ class SafHelper(private val context: Context) {
 
   companion object {
     const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+    private val sessionGrantedTrees = ConcurrentHashMap<String, Uri>()
   }
 }
