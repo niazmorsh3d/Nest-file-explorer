@@ -14,9 +14,15 @@ Nest File Explorer is a lightweight, offline-first, ad-free, and non-profit Andr
 <img width="720" height="1612" alt="Screenshot_20270101-015342" src="https://github.com/user-attachments/assets/2016ad9d-10c8-416e-9d06-c0833d424b51" />
 <img width="720" height="1612" alt="Screenshot_20270101-015345" src="https://github.com/user-attachments/assets/c066ac4f-e12d-40d6-8777-cdaf91db9f2c" />
 
+## Why Nest File Explorer?
 
-  
-- Direct APK distribution with consistent signing for smooth upgrades
+**Nest File Explorer** is a free, open-source, and ad-free Android file manager built for speed, privacy, and heavy-duty control—perhaps the most powerful file manager you'll ever use.
+
+- **Open-Source & Secure:** Completely ad-free, privacy-respecting, and licensed under GNU GPLv3 with zero trackers.
+- **True Multitasking:** Handle multiple operations simultaneously—copy files, compress/extract archives, listen to audio, and browse images all at the same time without interruptions.
+- **Highly Customizable Themes:** Tailor the interface to match your style with rich, customizable theming options.
+- Built in audio player , image viewer
+- zip unzip support
 
 
 ## Installation & Updates
